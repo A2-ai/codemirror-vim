@@ -3164,6 +3164,45 @@ testVim('case_reuse_command_flags_stay_with_command', function(cm, vim, helpers)
   helpers.doKeys('n');
   helpers.assertCursorAt(0, 8);
 }, { value: 'x Foo foo Foo' });
+testVim('case_substitute_flags_do_not_stay_with_a_new_pattern', function(cm, vim, helpers) {
+  // As in vim, n after :s/Foo/Foo/i uses the pattern without the i.
+  helpers.doEx('s/Foo/Foo/i');
+  eq('x Foo foo Foo', cm.getValue());
+  cm.setCursor(0, 3);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 10);
+}, { value: 'x Foo foo Foo' });
+testVim('case_escape_keeps_the_last_pattern', function(cm, vim, helpers) {
+  // A search cancelled with Esc leaves the last pattern as it was.
+  helpers.doKeys('/', 'Foo', '\n');
+  helpers.doEx('s//Foo/i');
+  helpers.doKeys('/', '/', '<Esc>');
+  cm.setCursor(0, 3);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 10);
+}, { value: 'x Foo foo Foo' });
+testVim('case_search_flags_on_the_last_pattern', function(cm, vim, helpers) {
+  // //i searches for the last pattern ignoring case, and n goes on doing so.
+  helpers.doKeys('/', 'Foo', '\n');
+  helpers.assertCursorAt(0, 2);
+  helpers.doKeys('/', '/i', '\n');
+  helpers.assertCursorAt(0, 6);
+  cm.setCursor(0, 3);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 6);
+}, { value: 'x Foo foo Foo' });
+testVim('case_empty_pattern_without_a_previous_one', function(cm, vim, helpers) {
+  helpers.doEx('g//d');
+  helpers.doEx('s//X/');
+  eq('x Foo', cm.getValue());
+  is(/No previous regular expression/.test(helpers.getNotificationText()));
+}, { value: 'x Foo' });
+testVim('case_escape_on_a_first_search', function(cm, vim, helpers) {
+  // Esc leaves no pattern behind when there was none.
+  helpers.doKeys('/', 'foo', '<Esc>');
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 0);
+}, { value: 'x foo' });
 testVim('case_query_set_from_outside_keeps_its_flags', function(cm, vim, helpers) {
   // :s// with i or I uses it for that command only.
   CodeMirror.Vim.getVimGlobalState_().query = /Foo/m;

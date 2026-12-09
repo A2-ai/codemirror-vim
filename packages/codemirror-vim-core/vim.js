@@ -5243,11 +5243,13 @@ export function initVim(CM) {
   }
 
   /**
-   * Compiles a search into a RegExp. An empty pattern reuses the last search
-   * pattern (as in :s//X/gI), or a query set from outside (a host's find
-   * panel); the reused record is kept as it is, so a command's own i or I
-   * applies to that use only. Returns null if the pattern is empty and there
-   * is nothing to reuse.
+   * Compiles a search into a RegExp, with the record of it to keep as the
+   * last search pattern. An empty pattern reuses the last search pattern (as
+   * in :s//X/gI), or a query set from outside (a host's find panel). The i or
+   * I of a / search stays with the pattern (/foo/i, //i); a command's own
+   * (:s) applies to that use only. Records are never changed: a new one is
+   * made, so one saved elsewhere (Esc at the / prompt) stays as it was.
+   * Returns null if the pattern is empty and there is nothing to reuse.
    * @arg {CodeMirrorV} cm
    * @arg {string} pattern  the pattern as typed, without delimiters
    * @arg {string} flags
@@ -5268,7 +5270,10 @@ export function initVim(CM) {
       } else {
         return null;
       }
-      return {query: compileSearch(cm, record, flags), record: record};
+      if (!commandOnly && /[iI]/.test(flags)) {
+        record = Object.assign({}, record, {flags: flags});
+      }
+      return {query: compileSearch(cm, record, commandOnly ? flags : ''), record: record};
     }
     vimGlobalState.registerController.getRegister('/').setText(pattern);
     record = {
@@ -5486,8 +5491,7 @@ export function initVim(CM) {
     } else {
       state.setQuery(query);
     }
-    search.record.query = query;
-    vimGlobalState.lastSearchPattern = search.record;
+    vimGlobalState.lastSearchPattern = Object.assign({}, search.record, {query: query});
     return query;
   }
   /**
@@ -5506,8 +5510,9 @@ export function initVim(CM) {
     }
     var fresh = compileSearch(cm, last, '');
     if (fresh !== query && !regexEqual(fresh, query)) {
-      query = last.query = fresh;
+      query = fresh;
       state.setQuery(query);
+      vimGlobalState.lastSearchPattern = Object.assign({}, last, {query: query});
     }
     return query;
   }
