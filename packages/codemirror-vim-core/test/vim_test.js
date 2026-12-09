@@ -2990,21 +2990,9 @@ testVim('/_case', function(cm, vim, helpers) {
   helpers.doKeys('/', 'Match', '\n');
   helpers.assertCursorAt(1, 6);
 }, { value: 'match nope match \n nope Match' });
-// Tests of 'ignorecase', 'smartcase', \c, \C and the :s i and I flags.
-// Each puts back the options' defaults, which the other tests rely on.
-function testVimCase(name, run, opts) {
-  testVim(name, async function(cm, vim, helpers) {
-    var pcre = CodeMirror.Vim.getOption('pcre');
-    try {
-      await run(cm, vim, helpers);
-    } finally {
-      CodeMirror.Vim.setOption('ignorecase', true);
-      CodeMirror.Vim.setOption('smartcase', true);
-      CodeMirror.Vim.setOption('pcre', pcre);
-    }
-  }, opts);
-}
-testVimCase('case_defaults_unchanged', function(cm, vim, helpers) {
+// 'ignorecase', 'smartcase', \c, \C and the :s i and I flags. (resetVimGlobalState_
+// puts the options back to their defaults before each test.)
+testVim('case_defaults_unchanged', function(cm, vim, helpers) {
   eq(true, CodeMirror.Vim.getOption('ignorecase'));
   eq(true, CodeMirror.Vim.getOption('smartcase'));
   helpers.doKeys('/', 'foo', '\n');
@@ -3015,7 +3003,7 @@ testVimCase('case_defaults_unchanged', function(cm, vim, helpers) {
   helpers.doEx('%s/foo/X/g');
   eq('x X ab X', cm.getValue());
 }, { value: 'x foo ab Foo' });
-testVimCase('case_noic', function(cm, vim, helpers) {
+testVim('case_noic', function(cm, vim, helpers) {
   helpers.doEx('set noic');
   eq(false, CodeMirror.Vim.getOption('ignorecase', cm));
   helpers.doKeys('/', 'foo', '\n');
@@ -3026,7 +3014,7 @@ testVimCase('case_noic', function(cm, vim, helpers) {
   helpers.doEx('%s/foo/Y/g');
   eq('x Y ab X', cm.getValue());
 }, { value: 'x Foo ab foo' });
-testVimCase('case_ic_noscs', function(cm, vim, helpers) {
+testVim('case_ic_noscs', function(cm, vim, helpers) {
   helpers.doEx('set ic');
   helpers.doEx('set noscs');
   helpers.doKeys('/', 'Foo', '\n');
@@ -3034,14 +3022,14 @@ testVimCase('case_ic_noscs', function(cm, vim, helpers) {
   helpers.doEx('%s/Foo/X/g');
   eq('x X ab X', cm.getValue());
 }, { value: 'x foo ab Foo' });
-testVimCase('case_global_noic', function(cm, vim, helpers) {
+testVim('case_global_noic', function(cm, vim, helpers) {
   helpers.doEx('set noic');
   helpers.doEx('g/foo/d');
   eq('Foo\nFOO', cm.getValue());
 }, { value: 'foo\nFoo\nFOO' });
 [true, false].forEach(function(pcre) {
   var suffix = pcre ? '_pcre' : '_nopcre';
-  testVimCase('case_backslash_c' + suffix, function(cm, vim, helpers) {
+  testVim('case_backslash_c' + suffix, function(cm, vim, helpers) {
     CodeMirror.Vim.setOption('pcre', pcre);
     // \C matches case, even with 'ignorecase' on and no upper case letter.
     helpers.doKeys('/', '\\Cfoo', '\n');
@@ -3058,7 +3046,7 @@ testVimCase('case_global_noic', function(cm, vim, helpers) {
     helpers.doEx('s/f\\coo/Y/g');
     eq('x Y ab X', cm.getValue());
   }, { value: 'x Foo ab foo' });
-  testVimCase('case_smartcase_ignores_escapes' + suffix, function(cm, vim, helpers) {
+  testVim('case_smartcase_ignores_escapes' + suffix, function(cm, vim, helpers) {
     CodeMirror.Vim.setOption('pcre', pcre);
     // \S, \W, \D and \B are not upper case letters of the pattern.
     helpers.doKeys('/', 'a\\Sfoo', '\n');
@@ -3075,14 +3063,14 @@ testVimCase('case_global_noic', function(cm, vim, helpers) {
     helpers.assertCursorAt(0, 16);
   }, { value: 'x a-FOO! a-foo! a-Foo!' });
 });
-testVimCase('case_substitute_I_flag', function(cm, vim, helpers) {
+testVim('case_substitute_I_flag', function(cm, vim, helpers) {
   helpers.doEx('%s/foo/X/gI');
   eq('x Foo ab X', cm.getValue());
   helpers.doEx('set noic');
   helpers.doEx('%s/foo/Y/gi');
   eq('x Y ab X', cm.getValue());
 }, { value: 'x Foo ab foo' });
-testVimCase('case_star_follows_ignorecase_not_smartcase', function(cm, vim, helpers) {
+testVim('case_star_follows_ignorecase_not_smartcase', function(cm, vim, helpers) {
   // With smartcase on, * on Foo still ignores case.
   helpers.doKeys('*');
   helpers.assertCursorAt(0, 4);
@@ -3094,6 +3082,117 @@ testVimCase('case_star_follows_ignorecase_not_smartcase', function(cm, vim, help
   helpers.doKeys('#');
   helpers.assertCursorAt(0, 8);
 }, { value: 'Foo foo Foo foo' });
+testVim('case_set_several_options', function(cm, vim, helpers) {
+  helpers.doEx('set ic noscs');
+  eq(false, CodeMirror.Vim.getOption('smartcase', cm));
+  helpers.doKeys('/', 'Foo', '\n');
+  helpers.assertCursorAt(0, 2);
+}, { value: 'x foo Foo' });
+testVim('case_option_aliases', function(cm, vim, helpers) {
+  // The long and the short name are one option, locally too.
+  helpers.doEx('set ignorecase');
+  helpers.doEx('set noic');
+  eq(false, CodeMirror.Vim.getOption('ignorecase', cm));
+  helpers.doEx('%s/foo/X/g');
+  eq('Foo X', cm.getValue());
+  cm.setValue('Foo foo');
+  helpers.doEx('set ic');
+  helpers.doEx('set smartcase');
+  helpers.doEx('set noscs');
+  helpers.doEx('%s/Foo/Y/g');
+  eq('Y Y', cm.getValue());
+}, { value: 'Foo foo' });
+testVim('case_setlocal_noic', function(cm, vim, helpers) {
+  helpers.doEx('setlocal noic');
+  eq(false, CodeMirror.Vim.getOption('ignorecase', cm));
+  eq(true, CodeMirror.Vim.getOption('ignorecase'));
+  helpers.doEx('%s/foo/X/g');
+  eq('Foo X', cm.getValue());
+}, { value: 'Foo foo' });
+testVim('case_decided_at_each_use', function(cm, vim, helpers) {
+  // n uses the last pattern with the options of now.
+  helpers.doKeys('/', 'foo', '\n');
+  helpers.assertCursorAt(0, 2);
+  helpers.doEx('set noic');
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 10);
+  // :s// takes the last pattern with this command's flags.
+  helpers.doEx('set ic');
+  cm.setCursor(0, 0);
+  helpers.doKeys('/', 'foo', '\n');
+  helpers.doEx('%s//X/gI');
+  eq('x X Foo X', cm.getValue());
+  // and the I does not stay with the pattern.
+  cm.setValue('x foo Foo foo');
+  cm.setCursor(0, 0);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 2);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 6);
+}, { value: 'x foo Foo foo' });
+testVim('case_star_then_n', function(cm, vim, helpers) {
+  // n after * still does not use smartcase.
+  helpers.doKeys('*');
+  helpers.assertCursorAt(0, 6);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 0);
+}, { value: 'Foo x foo' });
+testVim('case_query_set_from_outside', function(cm, vim, helpers) {
+  // A query set by the host (a find panel) keeps its own flags.
+  CodeMirror.Vim.getVimGlobalState_().query = /foo/m;
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 10);
+  helpers.doEx('%s//X/g');
+  eq('x Foo Foo X', cm.getValue());
+}, { value: 'x Foo Foo foo' });
+[true, false].forEach(function(pcre) {
+  var suffix = pcre ? '_pcre' : '_nopcre';
+  testVim('case_directive_only_pattern' + suffix, function(cm, vim, helpers) {
+    CodeMirror.Vim.setOption('pcre', pcre);
+    // \c alone is an empty pattern that matches everywhere, not the last pattern.
+    helpers.doEx('g/\\c/s/^/-/');
+    eq('-foo bar\n-baz', cm.getValue());
+    helpers.doKeys('/', 'bar', '\n');
+    helpers.doEx('%s/\\C/X/');
+    eq('X-foo bar\nX-baz', cm.getValue());
+  }, { value: 'foo bar\nbaz' });
+  testVim('case_directive_in_collection' + suffix, function(cm, vim, helpers) {
+    CodeMirror.Vim.setOption('pcre', pcre);
+    // Inside [...], \c is not a directive: [\c] is a backslash or a c.
+    // (:g, as the CodeMirror 6 search cursor's u flag refuses [\c].)
+    helpers.doEx('g/[\\c]/d');
+    eq('x', cm.getValue());
+    cm.setValue('c\nx\n\\');
+    helpers.doEx('g/[^\\c]/d');
+    eq('c\n\\', cm.getValue());
+    // \\c is a backslash then c.
+    cm.setValue('cx c\\c');
+    cm.setCursor(0, 0);
+    helpers.doKeys('/', '\\\\c', '\n');
+    helpers.assertCursorAt(0, 4);
+  }, { value: 'c\nx\n\\' });
+});
+testVim('case_smartcase_escaped_underscore_pcre', function(cm, vim, helpers) {
+  CodeMirror.Vim.setOption('pcre', true);
+  // \_ is an escaped underscore: the A after it is a literal upper case letter.
+  // (:g, as the CodeMirror 6 search cursor's u flag refuses \_.)
+  helpers.doEx('g/\\_Afoo/d');
+  eq('_aFOO', cm.getValue());
+}, { value: '_Afoo\n_aFOO' });
+testVim('case_smartcase_group_name_pcre', function(cm, vim, helpers) {
+  CodeMirror.Vim.setOption('pcre', true);
+  // A group's name is not part of what the pattern matches.
+  helpers.doKeys('/', '(?<Upper>foo)', '\n');
+  helpers.assertCursorAt(0, 2);
+}, { value: 'x FOO' });
+testVim('case_substitute_preview_matches_command', async function(cm, vim, helpers) {
+  // The I in the replacement is not a flag: the preview and the command agree.
+  helpers.doKeys(':', '%s/foo/INSERT/g');
+  await delay(100);
+  eq('im', vim.searchState_.getOverlay().query.flags);
+  helpers.doKeys('\n');
+  eq('INSERT INSERT', cm.getValue());
+}, { value: 'Foo foo' });
 testVim('/_2_pcre', function(cm, vim, helpers) {
   CodeMirror.Vim.setOption('pcre', true);
   helpers.doKeys('/', '(word){2}', '\n');

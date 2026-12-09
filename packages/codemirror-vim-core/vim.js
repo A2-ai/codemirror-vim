@@ -446,6 +446,7 @@ export function initVim(CM) {
     }
     if (!type) { type = 'string'; }
     options[name] = {
+      name: name,
       type: type,
       defaultValue: defaultValue,
       callback: callback
@@ -492,7 +493,8 @@ export function initVim(CM) {
         option.value = option.type == 'boolean' ? !!value : value;
       }
       if (scope !== 'global' && cm) {
-        cm.state.vim.options[name] = {value: value};
+        // Under the option's own name, whichever alias set it.
+        cm.state.vim.options[option.name || name] = {value: value};
       }
     }
   }
@@ -518,7 +520,7 @@ export function initVim(CM) {
       }
       return;
     } else {
-      let local = (scope !== 'global') && (cm && cm.state.vim.options[name]);
+      let local = (scope !== 'global') && (cm && cm.state.vim.options[option.name || name]);
       return (local || (scope !== 'local') && option || {}).value;
     }
   }
@@ -753,6 +755,7 @@ export function initVim(CM) {
         query?: any;
         isReversed?: boolean;
         lastSubstituteReplacePart: any;
+        lastSearchPattern: import("./types").SearchPattern | null;
         searchQuery?: null; 
         searchIsReversed?: boolean; 
       }
@@ -767,6 +770,10 @@ export function initVim(CM) {
       searchIsReversed: false,
       // Replace part of the last substituted pattern
       lastSubstituteReplacePart: undefined,
+      // The last search pattern as typed, so that each use of it decides its
+      // case with the options of that moment (see currentSearchQuery).
+      /**@type{import("./types").SearchPattern|null}*/
+      lastSearchPattern: null,
       jumpList: createCircularJumpList(),
       macroModeState: new MacroModeState(),
       // Recording latest f, t, F or T motion command.
@@ -1758,14 +1765,16 @@ export function initVim(CM) {
       getSearchState(cm).setReversed(!forward);
       var promptPrefix = (forward) ? '/' : '?';
       var originalQuery = getSearchState(cm).getQuery();
+      var originalPattern = vimGlobalState.lastSearchPattern;
+      var originalRegister = vimGlobalState.registerController.getRegister('/').toString();
       var originalScrollPos = cm.getScrollInfo();
       var lastQuery = ""
-      /** @arg {string} query  @arg {boolean} ignoreCase  @arg {boolean} smartCase */
-      function handleQuery(query, ignoreCase, smartCase) {
+      /** @arg {string} query  @arg {boolean} smartCase */
+      function handleQuery(query, smartCase) {
         vimGlobalState.searchHistoryController.pushInput(query);
         vimGlobalState.searchHistoryController.reset();
         try {
-          updateSearchQuery(cm, query, ignoreCase, smartCase);
+          updateSearchQuery(cm, query, smartCase);
         } catch (e) {
           showConfirm(cm, 'Invalid regex: ' + query);
           clearInputState(cm);
@@ -1781,7 +1790,7 @@ export function initVim(CM) {
       /** @arg {string} query */
       function onPromptClose(query) {
         cm.scrollTo(originalScrollPos.left, originalScrollPos.top);
-        handleQuery(query, getOption('ignorecase', cm), getOption('smartcase', cm));
+        handleQuery(query, true /** smartCase */);
         var macroModeState = vimGlobalState.macroModeState;
         if (macroModeState.isRecording) {
           logSearchQuery(macroModeState, query);
@@ -1812,8 +1821,8 @@ export function initVim(CM) {
       function onChange() {
         var parsedQuery;
         try {
-          parsedQuery = updateSearchQuery(cm, lastQuery,
-              getOption('ignorecase', cm), getOption('smartcase', cm));
+          parsedQuery = lastQuery && updateSearchQuery(cm, lastQuery,
+              true /** smartCase */);
         } catch (e) {
           // Swallow bad regexes for incremental search.
         }
@@ -1831,7 +1840,9 @@ export function initVim(CM) {
             (keyName == '<BS>' && query == '')) {
           vimGlobalState.searchHistoryController.pushInput(query);
           vimGlobalState.searchHistoryController.reset();
-          updateSearchQuery(cm, originalQuery?.source || "");
+          getSearchState(cm).setQuery(originalQuery);
+          vimGlobalState.lastSearchPattern = originalPattern;
+          vimGlobalState.registerController.getRegister('/').setText(originalRegister);
           clearSearchHighlight(cm);
           cm.scrollTo(originalScrollPos.left, originalScrollPos.top);
           CM.e_stop(e);
@@ -1851,7 +1862,7 @@ export function initVim(CM) {
           var macroModeState = vimGlobalState.macroModeState;
           if (macroModeState.isPlaying) {
             let query = macroModeState.replaySearchQueries.shift();
-            handleQuery(query || '', getOption('ignorecase', cm), false /** smartCase */);
+            handleQuery(query || '', false /** smartCase */);
           } else {
             showPrompt(cm, {
                 onClose: onPromptClose,
@@ -1901,7 +1912,7 @@ export function initVim(CM) {
           cm.setCursor(word.start);
 
           // Like vim, * and # follow 'ignorecase' but not 'smartcase'.
-          handleQuery(query, getOption('ignorecase', cm), false /** smartCase */);
+          handleQuery(query, false /** smartCase */);
           break;
       }
     },
@@ -1970,9 +1981,10 @@ export function initVim(CM) {
           if (!command) return;
           exCommandDispatcher.parseCommandArgs_(inputStream, params, command);
           if (!params.argString) return;
-          var regex = parseQuery(params.argString.slice(1),
-            getOption('ignorecase', cm), getOption('smartcase', cm));
-          if (regex) highlightSearchMatches(cm, regex);
+          // The pattern and flags exactly as :s will read them.
+          var parts = splitSubstitute(params.argString);
+          var search = parts && parseSearch(cm, parts.pattern, parts.flags, true);
+          if (search) highlightSearchMatches(cm, search.query);
         } catch(e) {
         }
       }
@@ -2238,7 +2250,7 @@ export function initVim(CM) {
     },
     findNext: function(cm, _head, motionArgs) {
       var state = getSearchState(cm);
-      var query = state.getQuery();
+      var query = currentSearchQuery(cm);
       if (!query) {
         return;
       }
@@ -2267,7 +2279,7 @@ export function initVim(CM) {
      */
     findAndSelectNextInclusive: function(cm, _head, motionArgs, vim, prevInputState) {
       var state = getSearchState(cm);
-      var query = state.getQuery();
+      var query = currentSearchQuery(cm);
 
       if (!query) {
         return;
@@ -5230,70 +5242,124 @@ export function initVim(CM) {
   }
 
   /**
-   * Extract the regular expression from the query and return a Regexp object.
-   * Returns null if the query is blank.
-   * Whether the Regexp ignores case (the 'i' flag) is decided in this order:
-   * - \c anywhere in the pattern ignores case and \C matches case (\c wins
-   *   if both appear); either is removed from the pattern;
-   * - an i (ignore case) or I (match case) in the flag part of the query
-   *   (e.g. :s/regex/replace/gI); the last one wins;
-   * - otherwise ignoreCase, unless smartCase is also passed in and the
-   *   pattern contains an upper case letter (escapes like \S do not count).
-   * @arg {string} query
-   * @arg {boolean} ignoreCase
+   * Compiles a search into a RegExp, deciding its case in this order:
+   * - \c anywhere in the pattern (outside [...]) ignores case and \C matches
+   *   case (\c wins if both appear); either is removed from the pattern;
+   * - an i (ignore case) or I (match case) in `flags`; the last one wins;
+   * - otherwise 'ignorecase', unless smartCase (the search uses 'smartcase':
+   *   not * and #) and 'smartcase' are on and the pattern has an upper case
+   *   letter of its own.
+   * An empty pattern is the last search pattern (as in :s//X/gI).
+   * Returns null if the pattern is empty and there is no last pattern.
+   * @arg {CodeMirrorV} cm
+   * @arg {string} pattern  the pattern as typed, without delimiters
+   * @arg {string} flags
    * @arg {boolean} smartCase
+   * @returns {import("./types").SearchPattern|null}
    */
-  function parseQuery(query, ignoreCase, smartCase) {
-    // First update the last search register
-    var lastSearchRegister = vimGlobalState.registerController.getRegister('/');
-    lastSearchRegister.setText(query);
-    // First try to extract regex + flags from the input. If no flags found,
-    // extract just the regex. IE does not accept flags directly defined in
-    // the regex string in the form /regex/flags
-    var slashes = findUnescapedSlashes(query);
-    var regexPart;
-    var flagsPart = '';
-    if (!slashes.length) {
-      // Query looks like 'regexp'
-      regexPart = query;
+  function parseSearch(cm, pattern, flags, smartCase) {
+    var pcre = !!getOption('pcre');
+    if (!pattern) {
+      var last = vimGlobalState.lastSearchPattern;
+      var query = getSearchState(cm).getQuery();
+      if (last && last.query === query) {
+        pattern = last.pattern;
+        pcre = last.pcre;
+        smartCase = last.smartCase;
+        flags = flags || last.flags;
+      } else if (query instanceof RegExp) {
+        // A query set from outside (a find panel) is a JavaScript regexp with
+        // a case of its own, which only an i or I flag changes.
+        var ignore = /[iI]/.test(flags) ? flags.lastIndexOf('i') > flags.lastIndexOf('I') : query.ignoreCase;
+        return {
+          query: new RegExp(query.source, query.flags.replace('i', '') + (ignore ? 'i' : '')),
+          pattern: query.source, flags: '', smartCase: false, pcre: true, fromOutside: true
+        };
+      } else {
+        return null;
+      }
     } else {
-      // Query looks like 'regexp/...'
-      regexPart = query.substring(0, slashes[0]);
-      flagsPart = query.substring(slashes[0]);
+      vimGlobalState.registerController.getRegister('/').setText(pattern);
     }
-    var caseOverride = '';
-    regexPart = regexPart.replace(/\\[\s\S]/g, function(escape) {
-      var c = escape[1];
-      if (c != 'c' && c != 'C') return escape;
-      if (caseOverride != 'c') caseOverride = c;
-      return '';
-    });
-    if (!regexPart) {
-      return null;
+    var source = pcre ? pattern : translateRegex(pattern);
+    var scanned = scanPattern(source);
+    var ignoreCase = !!getOption('ignorecase', cm);
+    if (scanned.caseDirective) {
+      ignoreCase = scanned.caseDirective == 'c';
+    } else if (/[iI]/.test(flags)) {
+      ignoreCase = flags.lastIndexOf('i') > flags.lastIndexOf('I');
+    } else if (ignoreCase && smartCase && getOption('smartcase', cm)) {
+      ignoreCase = !scanned.hasUppercase;
     }
-    if (caseOverride) {
-      ignoreCase = caseOverride == 'c';
-    } else if (/[iI]/.test(flagsPart)) {
-      ignoreCase = flagsPart.lastIndexOf('i') > flagsPart.lastIndexOf('I');
-    } else if (ignoreCase && smartCase) {
-      ignoreCase = !hasUppercase(regexPart);
-    }
-    if (!getOption('pcre')) {
-      regexPart = translateRegex(regexPart);
-    }
-    var regexp = new RegExp(regexPart, ignoreCase ? 'im' : 'm');
-    return regexp;
+    return {
+      query: new RegExp(scanned.source, ignoreCase ? 'im' : 'm'),
+      pattern: pattern, flags: flags, smartCase: smartCase, pcre: pcre
+    };
   }
 
   /**
-   * Whether a pattern has an upper case letter of its own, for 'smartcase'.
-   * Letters in escapes do not count: \S, \W, \u00C4, \x4F, \p{Lu}, and
-   * vim's \_X and \%V.
-   * @arg {string} pattern
+   * Reads a JavaScript regexp source (a nopcre pattern once translated) for
+   * the case decision. Removes \c and \C outside [...] (inside one they are
+   * not directives); says whether the pattern has an upper case letter of its
+   * own: not one in an escape (\S, \u00C4, \p{Lu}, \cJ in [...]), nor in a
+   * group's name ((?<Name>...), \k<Name>).
+   * @arg {string} source
    */
-  function hasUppercase(pattern) {
-    var escapes = /\\(?:u\{[^}]*\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[pPk](?:\{[^}]*\}|<[^>]*>)|[_%][\s\S]|[\s\S])/g;
-    return /[A-Z]/.test(pattern.replace(escapes, ''));
+  function scanPattern(source) {
+    var out = '', caseDirective = '', hasUppercase = false, inClass = false;
+    for (var i = 0; i < source.length; i++) {
+      var ch = source[i];
+      var skip = '';
+      if (ch == '\\') {
+        var next = source[i + 1];
+        if (!inClass && (next == 'c' || next == 'C')) {
+          if (caseDirective != 'c') caseDirective = next;
+          i++;
+          continue;
+        }
+        skip = (/^\\(?:c[a-zA-Z]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]+\}|[pP]\{[^}]*\}|k<[^>]*>|[\s\S]?)/.exec(source.slice(i)) || [ch])[0];
+      } else if (inClass) {
+        if (ch == ']') inClass = false;
+      } else if (ch == '[') {
+        inClass = true;
+      } else if (source.startsWith('(?<', i) && !/[=!]/.test(source[i + 3] || '')) {
+        skip = source.slice(i, source.indexOf('>', i) + 1) || ch;
+      }
+      if (skip) {
+        out += skip;
+        i += skip.length - 1;
+      } else {
+        if (/[A-Z]/.test(ch)) hasUppercase = true;
+        out += ch;
+      }
+    }
+    return {source: out, caseDirective: caseDirective, hasUppercase: hasUppercase};
+  }
+
+  /**
+   * Splits a search typed at the / prompt, 'pattern' or 'pattern/flags'.
+   * @arg {string} query
+   */
+  function splitQuery(query) {
+    var slashes = findUnescapedSlashes(query);
+    if (!slashes.length) return {pattern: query, flags: ''};
+    return {pattern: query.substring(0, slashes[0]), flags: query.substring(slashes[0])};
+  }
+
+  /**
+   * Splits :s's argument, '/pattern/replacement/flags count' (any separator),
+   * the same way for its preview and for the command.
+   * @arg {string} argString
+   */
+  function splitSubstitute(argString) {
+    var tokens = splitBySeparator(argString, argString[0]);
+    if (!tokens || !tokens.length) return null;
+    var pattern = tokens[0];
+    if (getOption('pcre') && pattern !== '') {
+      pattern = new RegExp(pattern).source; //normalize not escaped characters
+    }
+    var trailing = tokens[2] ? tokens[2].split(' ') : [];
+    return {pattern: pattern, replacement: tokens[1], flags: trailing[0] || '', count: parseInt(trailing[1])};
   }
 
   /**
@@ -5382,27 +5448,54 @@ export function initVim(CM) {
     }
     return false;
   }
-  // Returns true if the query is valid.
   /**
-   * @arg {CodeMirrorV} cm 
-   * @arg {string } rawQuery 
-   * @arg {boolean | undefined} [ignoreCase] 
-   * @arg {boolean | undefined} [smartCase]
-  */
-  function updateSearchQuery(cm, rawQuery, ignoreCase, smartCase) {
-    if (!rawQuery) {
+   * Makes a search the search query (what n and N look for) and the last
+   * search pattern. Returns the query, or undefined if there is none.
+   * @arg {CodeMirrorV} cm
+   * @arg {string} rawQuery  what was typed at the / prompt: 'pattern[/flags]';
+   *   with commandFlags, the pattern alone
+   * @arg {boolean} smartCase  whether the search uses 'smartcase'
+   * @arg {string} [commandFlags]  flags of this command only (:s), which do not
+   *   stay with the pattern
+   */
+  function updateSearchQuery(cm, rawQuery, smartCase, commandFlags) {
+    var split = commandFlags === undefined ? splitQuery(rawQuery) : {pattern: rawQuery, flags: commandFlags};
+    var search = parseSearch(cm, split.pattern, split.flags, smartCase);
+    if (!search) {
       return;
     }
     var state = getSearchState(cm);
-    var query = parseQuery(rawQuery, !!ignoreCase, !!smartCase);
-    if (!query) {
-      return;
-    }
+    var query = search.query;
     highlightSearchMatches(cm, query);
     if (regexEqual(query, state.getQuery())) {
+      query = state.getQuery();
+    } else {
+      state.setQuery(query);
+    }
+    vimGlobalState.lastSearchPattern = search.fromOutside ? null : {
+      query: query, pattern: search.pattern, smartCase: search.smartCase, pcre: search.pcre,
+      flags: commandFlags === undefined ? search.flags : ''
+    };
+    return query;
+  }
+  /**
+   * The search query, for n, N, gn, :s// and :g//. Vim keeps the last
+   * pattern as typed and decides its case each time it is used, so after
+   * :set noic, n matches case. A query set from outside is used as it is.
+   * @arg {CodeMirrorV} cm
+   */
+  function currentSearchQuery(cm) {
+    var state = getSearchState(cm);
+    var query = state.getQuery();
+    var last = vimGlobalState.lastSearchPattern;
+    if (!last || last.query !== query) {
       return query;
     }
-    state.setQuery(query);
+    var search = parseSearch(cm, '', '', false);
+    if (search && !regexEqual(search.query, query)) {
+      query = last.query = search.query;
+      state.setQuery(query);
+    }
     return query;
   }
   /** @arg {RegExp} query */
@@ -6016,52 +6109,55 @@ export function initVim(CM) {
         }
         return;
       }
-      var expr = setArgs[0].split('=');
-      var optionName = expr.shift() || "";
-      /**@type {string|boolean|undefined} */
-      var value = expr.length > 0 ? expr.join('=') : undefined;
-      var forceGet = false;
-      var forceToggle = false;
+      // Each argument is an option of its own, as in :set ic noscs.
+      for (var i = 0; i < setArgs.length; i++) {
+        var expr = setArgs[i].split('=');
+        var optionName = expr.shift() || "";
+        /**@type {string|boolean|undefined} */
+        var value = expr.length > 0 ? expr.join('=') : undefined;
+        var forceGet = false;
+        var forceToggle = false;
 
-      if (optionName.charAt(optionName.length - 1) == '?') {
-        // If post-fixed with ?, then the set is actually a get.
-        if (value) { throw Error('Trailing characters: ' + params.argString); }
-        optionName = optionName.substring(0, optionName.length - 1);
-        forceGet = true;
-      } else if (optionName.charAt(optionName.length - 1) == '!') {
-        optionName = optionName.substring(0, optionName.length - 1);
-        forceToggle = true;
-      }
-      if (value === undefined && optionName.substring(0, 2) == 'no') {
-        // To set boolean options to false, the option name is prefixed with
-        // 'no'.
-        optionName = optionName.substring(2);
-        value = false;
-      }
-
-      var optionIsBoolean = options[optionName] && options[optionName].type == 'boolean';
-      if (optionIsBoolean) {
-        if (forceToggle) {
-          value = !getOption(optionName, cm, setCfg);
-        } else if (value == undefined) {
-          // Calling set with a boolean option sets it to true.
-          value = true;
+        if (optionName.charAt(optionName.length - 1) == '?') {
+          // If post-fixed with ?, then the set is actually a get.
+          if (value) { throw Error('Trailing characters: ' + params.argString); }
+          optionName = optionName.substring(0, optionName.length - 1);
+          forceGet = true;
+        } else if (optionName.charAt(optionName.length - 1) == '!') {
+          optionName = optionName.substring(0, optionName.length - 1);
+          forceToggle = true;
         }
-      }
-      // If no value is provided, then we assume this is a get.
-      if (!optionIsBoolean && value === undefined || forceGet) {
-        var oldValue = getOption(optionName, cm, setCfg);
-        if (oldValue instanceof Error) {
-          showConfirm(cm, oldValue.message);
-        } else if (oldValue === true || oldValue === false) {
-          showConfirm(cm, ' ' + (oldValue ? '' : 'no') + optionName);
+        if (value === undefined && optionName.substring(0, 2) == 'no') {
+          // To set boolean options to false, the option name is prefixed with
+          // 'no'.
+          optionName = optionName.substring(2);
+          value = false;
+        }
+
+        var optionIsBoolean = options[optionName] && options[optionName].type == 'boolean';
+        if (optionIsBoolean) {
+          if (forceToggle) {
+            value = !getOption(optionName, cm, setCfg);
+          } else if (value == undefined) {
+            // Calling set with a boolean option sets it to true.
+            value = true;
+          }
+        }
+        // If no value is provided, then we assume this is a get.
+        if (!optionIsBoolean && value === undefined || forceGet) {
+          var oldValue = getOption(optionName, cm, setCfg);
+          if (oldValue instanceof Error) {
+            showConfirm(cm, oldValue.message);
+          } else if (oldValue === true || oldValue === false) {
+            showConfirm(cm, ' ' + (oldValue ? '' : 'no') + optionName);
+          } else {
+            showConfirm(cm, '  ' + optionName + '=' + oldValue);
+          }
         } else {
-          showConfirm(cm, '  ' + optionName + '=' + oldValue);
-        }
-      } else {
-        var setOptionReturn = setOption(optionName, value, cm, setCfg);
-        if (setOptionReturn instanceof Error) {
-          showConfirm(cm, setOptionReturn.message);
+          var setOptionReturn = setOption(optionName, value, cm, setCfg);
+          if (setOptionReturn instanceof Error) {
+            showConfirm(cm, setOptionReturn.message);
+          }
         }
       }
     },
@@ -6285,20 +6381,20 @@ export function initVim(CM) {
         regexPart = tokens[0];
         cmd = tokens.slice(1, tokens.length).join('/');
       }
-      if (regexPart) {
-        // If regex part is empty, then use the previous query. Otherwise
-        // use the regex part as the new query.
-        try {
-          updateSearchQuery(cm, regexPart, getOption('ignorecase', cm),
-            getOption('smartcase', cm));
-        } catch (e) {
-          showConfirm(cm, 'Invalid regex: ' + regexPart);
-          return;
-        }
+      // An empty regex part is the last search pattern.
+      var query;
+      try {
+        query = updateSearchQuery(cm, regexPart, true /** smartCase */, '');
+      } catch (e) {
+        showConfirm(cm, 'Invalid regex: ' + regexPart);
+        return;
+      }
+      if (!query) {
+        showConfirm(cm, 'No previous regular expression');
+        return;
       }
       // now that we have the regexPart, search for regex matches in the
       // specified range of lines
-      var query = getSearchState(cm).getQuery();
       /**@type {(string|import("./types").LineHandle)[]}*/
       var matchedLines = [];
       for (var i = lineStart; i <= lineEnd; i++) {
@@ -6339,16 +6435,11 @@ export function initVim(CM) {
             'any other getSearchCursor implementation.');
       }
       var argString = params.argString;
-      var tokens = argString ? splitBySeparator(argString, argString[0]) : [];
-      var regexPart = '', replacePart = '', trailing, flagsPart, count;
-      var confirm = false; // Whether to confirm each replace.
-      var global = false; // True to replace all instances on a line, false to replace only 1.
-      if (tokens && tokens.length) {
-        regexPart = tokens[0];
-        if (getOption('pcre') && regexPart !== '') {
-            regexPart = new RegExp(regexPart).source; //normalize not escaped characters
-        }
-        replacePart = tokens[1];
+      var parts = argString ? splitSubstitute(argString) : null;
+      var regexPart = '', replacePart = '', flagsPart = '', count;
+      if (parts) {
+        regexPart = parts.pattern;
+        replacePart = parts.replacement;
         if (replacePart !== undefined) {
           if (getOption('pcre')) {
             replacePart = unescapeRegexReplace(replacePart.replace(/([^\\])&/g,"$1$$&"));
@@ -6357,54 +6448,36 @@ export function initVim(CM) {
           }
           vimGlobalState.lastSubstituteReplacePart = replacePart;
         }
-        trailing = tokens[2] ? tokens[2].split(' ') : [];
-      } else {
-        // either the argString is empty or its of the form ' hello/world'
-        // actually splitBySlash returns a list of tokens
-        // only if the string starts with a '/'
-        if (argString && argString.length) {
-          showConfirm(cm, 'Substitutions should be of the form ' +
-              ':s/pattern/replace/');
-          return;
-        }
+        // After the 3rd slash, we can have flags followed by a space followed
+        // by count.
+        flagsPart = parts.flags;
+        count = parts.count;
+      } else if (argString && argString.length) {
+        // the argString is of the form ' hello/world'
+        showConfirm(cm, 'Substitutions should be of the form ' +
+            ':s/pattern/replace/');
+        return;
       }
-      // After the 3rd slash, we can have flags followed by a space followed
-      // by count.
-      if (trailing) {
-        flagsPart = trailing[0];
-        count = parseInt(trailing[1]);
-        if (flagsPart) {
-          if (flagsPart.indexOf('c') != -1) {
-            confirm = true;
-          }
-          if (flagsPart.indexOf('g') != -1) {
-            global = true;
-          }
-          if (getOption('pcre')) {
-            regexPart = regexPart + '/' + flagsPart;
-          } else {
-            regexPart = regexPart.replace(/\//g, "\\/") + '/' + flagsPart;
-          }
-        }
+      var confirm = flagsPart.indexOf('c') != -1; // Whether to confirm each replace.
+      var global = flagsPart.indexOf('g') != -1; // True to replace all instances on a line, false to replace only 1.
+      // An empty regex part is the last search pattern, with these flags.
+      var query;
+      try {
+        query = parts ? updateSearchQuery(cm, regexPart, true /** smartCase */, flagsPart) :
+          currentSearchQuery(cm);
+      } catch (e) {
+        showConfirm(cm, 'Invalid regex: ' + regexPart);
+        return;
       }
-      if (regexPart) {
-        // If regex part is empty, then use the previous query. Otherwise use
-        // the regex part as the new query.
-        try {
-          updateSearchQuery(cm, regexPart, getOption('ignorecase', cm),
-            getOption('smartcase', cm));
-        } catch (e) {
-          showConfirm(cm, 'Invalid regex: ' + regexPart);
-          return;
-        }
+      if (!query) {
+        showConfirm(cm, 'No previous regular expression');
+        return;
       }
       replacePart = replacePart || vimGlobalState.lastSubstituteReplacePart;
       if (replacePart === undefined) {
         showConfirm(cm, 'No previous substitute regular expression');
         return;
       }
-      var state = getSearchState(cm);
-      var query = state.getQuery();
       var lineStart = (params.line !== undefined) ? params.line : cm.getCursor().line;
       var lineEnd = params.lineEnd || lineStart;
       if (lineStart == cm.firstLine() && lineEnd == cm.lastLine()) {

@@ -210,11 +210,13 @@ export type numberOptionCallback = (value?: number, cm?: CM5EditorInterface) => 
 export type stringOptionCallback = (value?: string, cm?: CM5EditorInterface) => any
 
 export type vimOption = {
+    name?: string,
     type?: string,
     defaultValue?: unknown,
     callback?: optionCallback,
     value?: unknown
 } | {
+    name?: string,
     type: 'boolean',
     defaultValue?: boolean|null|undefined,
     callback?: booleanOptionCallback,
@@ -315,6 +317,15 @@ export interface InputStateInterface {
     pushRepeatDigit(n: string): void;
     getRepeat(): number;
 }
+/** A search pattern as typed, kept so that each use decides its case again. */
+export type SearchPattern = {
+    query: RegExp,
+    pattern: string,
+    flags: string,
+    smartCase: boolean,
+    pcre: boolean,
+    fromOutside?: boolean,
+};
 export interface SearchStateInterface {
     setReversed(reversed: boolean): void;
     isReversed(): boolean|undefined;
