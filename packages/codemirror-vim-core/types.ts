@@ -319,12 +319,15 @@ export interface InputStateInterface {
 }
 /** A search pattern as typed, kept so that each use decides its case again. */
 export type SearchPattern = {
-    query: RegExp,
+    /** the query compiled from it at its last use */
+    query: RegExp|null,
     pattern: string,
+    /** the flags it was searched with (a / search's; a :s's are its own) */
     flags: string,
     smartCase: boolean,
     pcre: boolean,
-    fromOutside?: boolean,
+    /** a query set from outside vim, used with its own flags */
+    outside?: RegExp,
 };
 export interface SearchStateInterface {
     setReversed(reversed: boolean): void;

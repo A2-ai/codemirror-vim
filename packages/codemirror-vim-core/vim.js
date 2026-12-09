@@ -1862,7 +1862,8 @@ export function initVim(CM) {
           var macroModeState = vimGlobalState.macroModeState;
           if (macroModeState.isPlaying) {
             let query = macroModeState.replaySearchQueries.shift();
-            handleQuery(query || '', false /** smartCase */);
+            // decided as the recorded / search was
+            handleQuery(query || '', true /** smartCase */);
           } else {
             showPrompt(cm, {
                 onClose: onPromptClose,
@@ -1983,7 +1984,7 @@ export function initVim(CM) {
           if (!params.argString) return;
           // The pattern and flags exactly as :s will read them.
           var parts = splitSubstitute(params.argString);
-          var search = parts && parseSearch(cm, parts.pattern, parts.flags, true);
+          var search = parts && parseSearch(cm, parts.pattern, parts.flags, true, true);
           if (search) highlightSearchMatches(cm, search.query);
         } catch(e) {
         }
@@ -5242,59 +5243,72 @@ export function initVim(CM) {
   }
 
   /**
-   * Compiles a search into a RegExp, deciding its case in this order:
-   * - \c anywhere in the pattern (outside [...]) ignores case and \C matches
-   *   case (\c wins if both appear); either is removed from the pattern;
-   * - an i (ignore case) or I (match case) in `flags`; the last one wins;
-   * - otherwise 'ignorecase', unless smartCase (the search uses 'smartcase':
-   *   not * and #) and 'smartcase' are on and the pattern has an upper case
-   *   letter of its own.
-   * An empty pattern is the last search pattern (as in :s//X/gI).
-   * Returns null if the pattern is empty and there is no last pattern.
+   * Compiles a search into a RegExp. An empty pattern reuses the last search
+   * pattern (as in :s//X/gI), or a query set from outside (a host's find
+   * panel); the reused record is kept as it is, so a command's own i or I
+   * applies to that use only. Returns null if the pattern is empty and there
+   * is nothing to reuse.
    * @arg {CodeMirrorV} cm
    * @arg {string} pattern  the pattern as typed, without delimiters
    * @arg {string} flags
-   * @arg {boolean} smartCase
-   * @returns {import("./types").SearchPattern|null}
+   * @arg {boolean} smartCase  whether the search uses 'smartcase' (not * and #)
+   * @arg {boolean} commandOnly  the flags are this command's only (:s), and do
+   *   not stay with the pattern
+   * @returns {{query: RegExp, record: import("./types").SearchPattern}|null}
    */
-  function parseSearch(cm, pattern, flags, smartCase) {
-    var pcre = !!getOption('pcre');
+  function parseSearch(cm, pattern, flags, smartCase, commandOnly) {
+    var record;
     if (!pattern) {
       var last = vimGlobalState.lastSearchPattern;
       var query = getSearchState(cm).getQuery();
       if (last && last.query === query) {
-        pattern = last.pattern;
-        pcre = last.pcre;
-        smartCase = last.smartCase;
-        flags = flags || last.flags;
+        record = last;
       } else if (query instanceof RegExp) {
-        // A query set from outside (a find panel) is a JavaScript regexp with
-        // a case of its own, which only an i or I flag changes.
-        var ignore = /[iI]/.test(flags) ? flags.lastIndexOf('i') > flags.lastIndexOf('I') : query.ignoreCase;
-        return {
-          query: new RegExp(query.source, query.flags.replace('i', '') + (ignore ? 'i' : '')),
-          pattern: query.source, flags: '', smartCase: false, pcre: true, fromOutside: true
-        };
+        record = {query: query, outside: query, pattern: query.source, flags: '', smartCase: false, pcre: true};
       } else {
         return null;
       }
-    } else {
-      vimGlobalState.registerController.getRegister('/').setText(pattern);
+      return {query: compileSearch(cm, record, flags), record: record};
     }
-    var source = pcre ? pattern : translateRegex(pattern);
-    var scanned = scanPattern(source);
+    vimGlobalState.registerController.getRegister('/').setText(pattern);
+    record = {
+      query: null, pattern: pattern, flags: commandOnly ? '' : flags,
+      smartCase: smartCase, pcre: !!getOption('pcre')
+    };
+    return {query: compileSearch(cm, record, commandOnly ? flags : ''), record: record};
+  }
+
+  /**
+   * Compiles a search pattern with the options of now, deciding its case in
+   * this order:
+   * - \c anywhere in the pattern (outside [...]) ignores case and \C matches
+   *   case (\c wins if both appear); either is removed from the pattern;
+   * - an i (ignore case) or I (match case) in `flags`, this use's own, or
+   *   else in the flags the pattern was searched with; the last one wins;
+   * - otherwise 'ignorecase', unless the search uses 'smartcase', 'smartcase'
+   *   is on and the pattern has an upper case letter of its own.
+   * A query set from outside keeps its own flags unless `flags` has i or I.
+   * @arg {CodeMirrorV} cm
+   * @arg {import("./types").SearchPattern} record
+   * @arg {string} flags
+   */
+  function compileSearch(cm, record, flags) {
+    if (!/[iI]/.test(flags)) flags = record.flags;
+    var flagCase = /[iI]/.test(flags) ? flags.lastIndexOf('i') > flags.lastIndexOf('I') : undefined;
+    if (record.outside) {
+      if (flagCase === undefined) return record.outside;
+      return new RegExp(record.outside.source, record.outside.flags.replace('i', '') + (flagCase ? 'i' : ''));
+    }
+    var scanned = scanPattern(record.pcre ? record.pattern : translateRegex(record.pattern));
     var ignoreCase = !!getOption('ignorecase', cm);
     if (scanned.caseDirective) {
       ignoreCase = scanned.caseDirective == 'c';
-    } else if (/[iI]/.test(flags)) {
-      ignoreCase = flags.lastIndexOf('i') > flags.lastIndexOf('I');
-    } else if (ignoreCase && smartCase && getOption('smartcase', cm)) {
+    } else if (flagCase !== undefined) {
+      ignoreCase = flagCase;
+    } else if (ignoreCase && record.smartCase && getOption('smartcase', cm)) {
       ignoreCase = !scanned.hasUppercase;
     }
-    return {
-      query: new RegExp(scanned.source, ignoreCase ? 'im' : 'm'),
-      pattern: pattern, flags: flags, smartCase: smartCase, pcre: pcre
-    };
+    return new RegExp(scanned.source, ignoreCase ? 'im' : 'm');
   }
 
   /**
@@ -5460,7 +5474,7 @@ export function initVim(CM) {
    */
   function updateSearchQuery(cm, rawQuery, smartCase, commandFlags) {
     var split = commandFlags === undefined ? splitQuery(rawQuery) : {pattern: rawQuery, flags: commandFlags};
-    var search = parseSearch(cm, split.pattern, split.flags, smartCase);
+    var search = parseSearch(cm, split.pattern, split.flags, smartCase, commandFlags !== undefined);
     if (!search) {
       return;
     }
@@ -5472,16 +5486,15 @@ export function initVim(CM) {
     } else {
       state.setQuery(query);
     }
-    vimGlobalState.lastSearchPattern = search.fromOutside ? null : {
-      query: query, pattern: search.pattern, smartCase: search.smartCase, pcre: search.pcre,
-      flags: commandFlags === undefined ? search.flags : ''
-    };
+    search.record.query = query;
+    vimGlobalState.lastSearchPattern = search.record;
     return query;
   }
   /**
    * The search query, for n, N, gn, :s// and :g//. Vim keeps the last
    * pattern as typed and decides its case each time it is used, so after
-   * :set noic, n matches case. A query set from outside is used as it is.
+   * :set noic, n matches case, and a command's own i or I (:s//X/I) does not
+   * stay. A query set from outside is used with its own flags.
    * @arg {CodeMirrorV} cm
    */
   function currentSearchQuery(cm) {
@@ -5491,9 +5504,9 @@ export function initVim(CM) {
     if (!last || last.query !== query) {
       return query;
     }
-    var search = parseSearch(cm, '', '', false);
-    if (search && !regexEqual(search.query, query)) {
-      query = last.query = search.query;
+    var fresh = compileSearch(cm, last, '');
+    if (fresh !== query && !regexEqual(fresh, query)) {
+      query = last.query = fresh;
       state.setQuery(query);
     }
     return query;

@@ -3145,6 +3145,49 @@ testVim('case_query_set_from_outside', function(cm, vim, helpers) {
   helpers.doEx('%s//X/g');
   eq('x Foo Foo X', cm.getValue());
 }, { value: 'x Foo Foo foo' });
+testVim('case_reuse_keeps_search_flags', function(cm, vim, helpers) {
+  // A reused pattern keeps the flags it was searched with; g is not a case flag.
+  helpers.doKeys('/', 'Foo/i', '\n');
+  helpers.doEx('%s//X/g');
+  eq('x X X', cm.getValue());
+}, { value: 'x Foo foo' });
+testVim('case_reuse_command_flags_stay_with_command', function(cm, vim, helpers) {
+  helpers.doKeys('/', 'Foo/i', '\n');
+  helpers.assertCursorAt(0, 2);
+  // :g// and :s//...I do not change what n finds.
+  helpers.doEx('g//');
+  helpers.doEx('s//X/I');
+  eq('x X foo Foo', cm.getValue());
+  cm.setCursor(0, 0);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 4);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 8);
+}, { value: 'x Foo foo Foo' });
+testVim('case_query_set_from_outside_keeps_its_flags', function(cm, vim, helpers) {
+  // :s// with i or I uses it for that command only.
+  CodeMirror.Vim.getVimGlobalState_().query = /Foo/m;
+  helpers.doEx('s//Foo/i');
+  eq('x Foo foo Foo', cm.getValue());
+  cm.setCursor(0, 3);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 10);
+}, { value: 'x Foo foo Foo' });
+testVim('case_query_set_from_outside_keeps_its_flags_I', function(cm, vim, helpers) {
+  CodeMirror.Vim.getVimGlobalState_().query = /foo/im;
+  helpers.doEx('s//X/I');
+  eq('x Foo X Foo', cm.getValue());
+  cm.setCursor(0, 0);
+  helpers.doKeys('n');
+  helpers.assertCursorAt(0, 2);
+}, { value: 'x Foo foo Foo' });
+testVim('case_macro_replays_search_as_recorded', function(cm, vim, helpers) {
+  // A replayed / search decides its case as the recorded one did (smartcase).
+  helpers.doKeys('q', 'a', '/', 'Foo', '\n', 'q');
+  helpers.assertCursorAt(0, 6);
+  helpers.doKeys('0', '@', 'a');
+  helpers.assertCursorAt(0, 6);
+}, { value: 'x foo Foo' });
 [true, false].forEach(function(pcre) {
   var suffix = pcre ? '_pcre' : '_nopcre';
   testVim('case_directive_only_pattern' + suffix, function(cm, vim, helpers) {
