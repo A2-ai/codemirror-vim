@@ -2990,6 +2990,110 @@ testVim('/_case', function(cm, vim, helpers) {
   helpers.doKeys('/', 'Match', '\n');
   helpers.assertCursorAt(1, 6);
 }, { value: 'match nope match \n nope Match' });
+// Tests of 'ignorecase', 'smartcase', \c, \C and the :s i and I flags.
+// Each puts back the options' defaults, which the other tests rely on.
+function testVimCase(name, run, opts) {
+  testVim(name, async function(cm, vim, helpers) {
+    var pcre = CodeMirror.Vim.getOption('pcre');
+    try {
+      await run(cm, vim, helpers);
+    } finally {
+      CodeMirror.Vim.setOption('ignorecase', true);
+      CodeMirror.Vim.setOption('smartcase', true);
+      CodeMirror.Vim.setOption('pcre', pcre);
+    }
+  }, opts);
+}
+testVimCase('case_defaults_unchanged', function(cm, vim, helpers) {
+  eq(true, CodeMirror.Vim.getOption('ignorecase'));
+  eq(true, CodeMirror.Vim.getOption('smartcase'));
+  helpers.doKeys('/', 'foo', '\n');
+  helpers.assertCursorAt(0, 2);
+  cm.setCursor(0, 0);
+  helpers.doKeys('/', 'Foo', '\n');
+  helpers.assertCursorAt(0, 9);
+  helpers.doEx('%s/foo/X/g');
+  eq('x X ab X', cm.getValue());
+}, { value: 'x foo ab Foo' });
+testVimCase('case_noic', function(cm, vim, helpers) {
+  helpers.doEx('set noic');
+  eq(false, CodeMirror.Vim.getOption('ignorecase', cm));
+  helpers.doKeys('/', 'foo', '\n');
+  helpers.assertCursorAt(0, 9);
+  helpers.doEx('%s/foo/X/g');
+  eq('x Foo ab X', cm.getValue());
+  helpers.doEx('set ignorecase');
+  helpers.doEx('%s/foo/Y/g');
+  eq('x Y ab X', cm.getValue());
+}, { value: 'x Foo ab foo' });
+testVimCase('case_ic_noscs', function(cm, vim, helpers) {
+  helpers.doEx('set ic');
+  helpers.doEx('set noscs');
+  helpers.doKeys('/', 'Foo', '\n');
+  helpers.assertCursorAt(0, 2);
+  helpers.doEx('%s/Foo/X/g');
+  eq('x X ab X', cm.getValue());
+}, { value: 'x foo ab Foo' });
+testVimCase('case_global_noic', function(cm, vim, helpers) {
+  helpers.doEx('set noic');
+  helpers.doEx('g/foo/d');
+  eq('Foo\nFOO', cm.getValue());
+}, { value: 'foo\nFoo\nFOO' });
+[true, false].forEach(function(pcre) {
+  var suffix = pcre ? '_pcre' : '_nopcre';
+  testVimCase('case_backslash_c' + suffix, function(cm, vim, helpers) {
+    CodeMirror.Vim.setOption('pcre', pcre);
+    // \C matches case, even with 'ignorecase' on and no upper case letter.
+    helpers.doKeys('/', '\\Cfoo', '\n');
+    helpers.assertCursorAt(0, 9);
+    // \c ignores case, even with 'ignorecase' off or an upper case letter.
+    helpers.doEx('set noic');
+    cm.setCursor(0, 0);
+    helpers.doKeys('/', 'fOo\\c', '\n');
+    helpers.assertCursorAt(0, 2);
+    // \C wins over the i flag; neither \c nor \C is left in the pattern.
+    helpers.doEx('set ic');
+    helpers.doEx('s/\\Cfoo/X/gi');
+    eq('x Foo ab X', cm.getValue());
+    helpers.doEx('s/f\\coo/Y/g');
+    eq('x Y ab X', cm.getValue());
+  }, { value: 'x Foo ab foo' });
+  testVimCase('case_smartcase_ignores_escapes' + suffix, function(cm, vim, helpers) {
+    CodeMirror.Vim.setOption('pcre', pcre);
+    // \S, \W, \D and \B are not upper case letters of the pattern.
+    helpers.doKeys('/', 'a\\Sfoo', '\n');
+    helpers.assertCursorAt(0, 2);
+    cm.setCursor(0, 0);
+    helpers.doKeys('/', 'a\\Wfoo\\D', '\n');
+    helpers.assertCursorAt(0, 2);
+    cm.setCursor(0, 0);
+    helpers.doKeys('/', '\\Wa\\Sfo\\Bo', '\n');
+    helpers.assertCursorAt(0, 1);
+    // A literal upper case letter still turns smartcase on.
+    cm.setCursor(0, 0);
+    helpers.doKeys('/', 'a\\SFoo', '\n');
+    helpers.assertCursorAt(0, 16);
+  }, { value: 'x a-FOO! a-foo! a-Foo!' });
+});
+testVimCase('case_substitute_I_flag', function(cm, vim, helpers) {
+  helpers.doEx('%s/foo/X/gI');
+  eq('x Foo ab X', cm.getValue());
+  helpers.doEx('set noic');
+  helpers.doEx('%s/foo/Y/gi');
+  eq('x Y ab X', cm.getValue());
+}, { value: 'x Foo ab foo' });
+testVimCase('case_star_follows_ignorecase_not_smartcase', function(cm, vim, helpers) {
+  // With smartcase on, * on Foo still ignores case.
+  helpers.doKeys('*');
+  helpers.assertCursorAt(0, 4);
+  helpers.doEx('set noic');
+  cm.setCursor(0, 0);
+  helpers.doKeys('*');
+  helpers.assertCursorAt(0, 8);
+  cm.setCursor(0, 0);
+  helpers.doKeys('#');
+  helpers.assertCursorAt(0, 8);
+}, { value: 'Foo foo Foo foo' });
 testVim('/_2_pcre', function(cm, vim, helpers) {
   CodeMirror.Vim.setOption('pcre', true);
   helpers.doKeys('/', '(word){2}', '\n');

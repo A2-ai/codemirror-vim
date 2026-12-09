@@ -1781,7 +1781,7 @@ export function initVim(CM) {
       /** @arg {string} query */
       function onPromptClose(query) {
         cm.scrollTo(originalScrollPos.left, originalScrollPos.top);
-        handleQuery(query, true /** ignoreCase */, true /** smartCase */);
+        handleQuery(query, getOption('ignorecase', cm), getOption('smartcase', cm));
         var macroModeState = vimGlobalState.macroModeState;
         if (macroModeState.isRecording) {
           logSearchQuery(macroModeState, query);
@@ -1813,7 +1813,7 @@ export function initVim(CM) {
         var parsedQuery;
         try {
           parsedQuery = updateSearchQuery(cm, lastQuery,
-              true /** ignoreCase */, true /** smartCase */);
+              getOption('ignorecase', cm), getOption('smartcase', cm));
         } catch (e) {
           // Swallow bad regexes for incremental search.
         }
@@ -1851,7 +1851,7 @@ export function initVim(CM) {
           var macroModeState = vimGlobalState.macroModeState;
           if (macroModeState.isPlaying) {
             let query = macroModeState.replaySearchQueries.shift();
-            handleQuery(query || '', true /** ignoreCase */, false /** smartCase */);
+            handleQuery(query || '', getOption('ignorecase', cm), false /** smartCase */);
           } else {
             showPrompt(cm, {
                 onClose: onPromptClose,
@@ -1900,7 +1900,8 @@ export function initVim(CM) {
           vimGlobalState.jumpList.cachedCursor = cm.getCursor();
           cm.setCursor(word.start);
 
-          handleQuery(query, true /** ignoreCase */, false /** smartCase */);
+          // Like vim, * and # follow 'ignorecase' but not 'smartcase'.
+          handleQuery(query, getOption('ignorecase', cm), false /** smartCase */);
           break;
       }
     },
@@ -1969,7 +1970,8 @@ export function initVim(CM) {
           if (!command) return;
           exCommandDispatcher.parseCommandArgs_(inputStream, params, command);
           if (!params.argString) return;
-          var regex = parseQuery(params.argString.slice(1), true, true);
+          var regex = parseQuery(params.argString.slice(1),
+            getOption('ignorecase', cm), getOption('smartcase', cm));
           if (regex) highlightSearchMatches(cm, regex);
         } catch(e) {
         }
@@ -5027,6 +5029,9 @@ export function initVim(CM) {
 
   // Search functions
   defineOption('pcre', true, 'boolean');
+  // Both default to on, which keeps the behaviour from before they existed.
+  defineOption('ignorecase', true, 'boolean', ['ic']);
+  defineOption('smartcase', true, 'boolean', ['scs']);
   
   /**@type {SearchStateInterface} */
   class SearchState {
@@ -5227,12 +5232,13 @@ export function initVim(CM) {
   /**
    * Extract the regular expression from the query and return a Regexp object.
    * Returns null if the query is blank.
-   * If ignoreCase is passed in, the Regexp object will have the 'i' flag set.
-   * If smartCase is passed in, and the query contains upper case letters,
-   *   then ignoreCase is overridden, and the 'i' flag will not be set.
-   * If the query contains the /i in the flag part of the regular expression,
-   *   then both ignoreCase and smartCase are ignored, and 'i' will be passed
-   *   through to the Regex object.
+   * Whether the Regexp ignores case (the 'i' flag) is decided in this order:
+   * - \c anywhere in the pattern ignores case and \C matches case (\c wins
+   *   if both appear); either is removed from the pattern;
+   * - an i (ignore case) or I (match case) in the flag part of the query
+   *   (e.g. :s/regex/replace/gI); the last one wins;
+   * - otherwise ignoreCase, unless smartCase is also passed in and the
+   *   pattern contains an upper case letter (escapes like \S do not count).
    * @arg {string} query
    * @arg {boolean} ignoreCase
    * @arg {boolean} smartCase
@@ -5246,28 +5252,48 @@ export function initVim(CM) {
     // the regex string in the form /regex/flags
     var slashes = findUnescapedSlashes(query);
     var regexPart;
-    var forceIgnoreCase;
+    var flagsPart = '';
     if (!slashes.length) {
       // Query looks like 'regexp'
       regexPart = query;
     } else {
       // Query looks like 'regexp/...'
       regexPart = query.substring(0, slashes[0]);
-      var flagsPart = query.substring(slashes[0]);
-      forceIgnoreCase = (flagsPart.indexOf('i') != -1);
+      flagsPart = query.substring(slashes[0]);
     }
+    var caseOverride = '';
+    regexPart = regexPart.replace(/\\[\s\S]/g, function(escape) {
+      var c = escape[1];
+      if (c != 'c' && c != 'C') return escape;
+      if (caseOverride != 'c') caseOverride = c;
+      return '';
+    });
     if (!regexPart) {
       return null;
+    }
+    if (caseOverride) {
+      ignoreCase = caseOverride == 'c';
+    } else if (/[iI]/.test(flagsPart)) {
+      ignoreCase = flagsPart.lastIndexOf('i') > flagsPart.lastIndexOf('I');
+    } else if (ignoreCase && smartCase) {
+      ignoreCase = !hasUppercase(regexPart);
     }
     if (!getOption('pcre')) {
       regexPart = translateRegex(regexPart);
     }
-    if (smartCase) {
-      ignoreCase = (/^[^A-Z]*$/).test(regexPart);
-    }
-    var regexp = new RegExp(regexPart,
-        (ignoreCase || forceIgnoreCase) ? 'im' : 'm');
+    var regexp = new RegExp(regexPart, ignoreCase ? 'im' : 'm');
     return regexp;
+  }
+
+  /**
+   * Whether a pattern has an upper case letter of its own, for 'smartcase'.
+   * Letters in escapes do not count: \S, \W, \u00C4, \x4F, \p{Lu}, and
+   * vim's \_X and \%V.
+   * @arg {string} pattern
+   */
+  function hasUppercase(pattern) {
+    var escapes = /\\(?:u\{[^}]*\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[pPk](?:\{[^}]*\}|<[^>]*>)|[_%][\s\S]|[\s\S])/g;
+    return /[A-Z]/.test(pattern.replace(escapes, ''));
   }
 
   /**
@@ -6263,8 +6289,8 @@ export function initVim(CM) {
         // If regex part is empty, then use the previous query. Otherwise
         // use the regex part as the new query.
         try {
-          updateSearchQuery(cm, regexPart, true /** ignoreCase */,
-            true /** smartCase */);
+          updateSearchQuery(cm, regexPart, getOption('ignorecase', cm),
+            getOption('smartcase', cm));
         } catch (e) {
           showConfirm(cm, 'Invalid regex: ' + regexPart);
           return;
@@ -6365,8 +6391,8 @@ export function initVim(CM) {
         // If regex part is empty, then use the previous query. Otherwise use
         // the regex part as the new query.
         try {
-          updateSearchQuery(cm, regexPart, true /** ignoreCase */,
-            true /** smartCase */);
+          updateSearchQuery(cm, regexPart, getOption('ignorecase', cm),
+            getOption('smartcase', cm));
         } catch (e) {
           showConfirm(cm, 'Invalid regex: ' + regexPart);
           return;
